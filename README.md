@@ -1,4 +1,4 @@
-# Evaluation & XAI# Evaluation & XAI
+# Evaluation & XAI
 
 에이전틱 RAG + 강화학습 로보어드바이저의 **평가·설명 가능성(XAI) 모듈**입니다.
 강화학습(PPO) 투자 전략을 단순 전략과 **같은 조건**에서 백테스트해 통계적으로 검증하고,
