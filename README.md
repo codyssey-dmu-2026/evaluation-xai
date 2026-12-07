@@ -1,111 +1,145 @@
-# Evaluation & XAI
+# Evaluation & XAI# Evaluation & XAI
 
-에이전틱 RAG + 강화학습 로보어드바이저의 **평가·설명 가능성 모듈**.
-팀의 일별 평가 CSV를 분석하고, 학습 입력과 PPO 모델을 받아 성과·통계·SHAP을 계산한다.
-공개 CSV 64개 실행 분석과 대표 SHAP 4건에 이어, PPO·월간 비교군·일간 EW 대조군을 같은 실행 커널로 재실행하고
-실제 ANOVA 3종을 계산했다. 원본 CSV 대조는 플랫폼에 따라 통과 여부가 달라지는 float32 수준 차이가 있어 잠정 결과로 표시한다.
+에이전틱 RAG + 강화학습 로보어드바이저의 **평가·설명 가능성(XAI) 모듈**입니다.
+강화학습(PPO) 투자 전략을 단순 전략과 **같은 조건**에서 백테스트해 통계적으로 검증하고,
+PPO의 자산 비중 결정을 **SHAP**으로 설명해 API로 제공합니다.
 
-> 데모는 가상 가격과 예시 정책을 사용한다. 실제 투자 성과, PPO 학습 완료,
-> 과제 성능 기준 충족을 의미하지 않는다. 수집·전처리와 PPO 학습은 다른 팀원의 역할이다.
+> 교육용이며 실제 투자 조언에 사용할 수 없습니다. 백테스트 성과는 미래 수익을 보장하지 않습니다.
+> 모든 실제 결과는 **잠정(provisional)** 상태입니다. 환율·무위험수익률(RF) 등이 확정되지 않아 과제 최종 판정은 `incomplete`입니다.
 
-## 평가 기준부터 읽기
+## 한눈에 보기
 
-- **[독립 리뷰·재개 가능한 60개 재실행·SHAP 연결 (2026-11-15 리뷰)](docs/review_20261115.md)**: 발견 사항, 원본 대조 불일치 조사(사실/가설 구분), 테스트 160개.
-- [월간 비교군·실제 ANOVA 결과 (2026-11-15)](docs/rl_comparison_20261115.md): 동일 로컬 실행 커널, Mac 실행 기준 PPO 35/36 허용오차 통과.
-- [리뷰 수정·입력 규칙 (2026-11-13)](docs/review_fixes_20261113.md): 거래 시각·월·seed 검증, 국면 오류 격리. 로컬 테스트 121개 통과.
-- **[실제 PPO·SHAP 결과와 실행 방법 (2026-11-12)](docs/real_replay_20261112.md)**: 받은 데이터 검사, 대표 4개 실행 재현, 설명 그림·API.
-- [팀 연동 현황 (2026-11-11)](docs/team_integration_20261111.md): CSV 분석과 기존 기준의 차이.
-- **[평가 기준 요약](docs/evaluation_criteria.md)**: 과제 필수조건, 담당자가 정한 기본값, 목표 판정 방법.
-- **[상세 기준서](docs/evaluation_specification.md)**: 12개 지표 계산식, Walk-Forward, 거래·통계·SHAP 기준과 목표 전달 규격.
-- **[현재 구현 상태와 차이](docs/implementation_status.md)**: 기준서 중 구현된 항목과 실자료 연동·검증이 남은 항목.
-- [전체 문서 안내](docs/README.md) · [팀원에게 받을 자료](docs/team_handoff.md)
+| 영역 | 하는 일 |
+| --- | --- |
+| 백테스트 | PPO 60개 모델과 동일가중·최소분산(MVO)을 같은 비용(수수료 0.015%, 슬리피지 0.05%)·같은 체결 방식으로 재실행 |
+| 성과 지표 | 누적수익률·CAGR·변동성·VaR·CVaR·MDD·Sharpe·Sortino·Calmar·Alpha·Beta·IR. 계산할 수 없는 값은 0이 아니라 `null`과 사유 |
+| 통계 검증 | 과제 ANOVA 3종(보상 함수·전략·전략×국면), 조건부 Tukey, Holm 보정, 같은 달끼리 짝지은 블록 부트스트랩 |
+| 재현 검증 | 재실행 결과를 팀 공개 CSV와 엄격한 허용오차로 대조. 입력·코드·모델 SHA-256과 실행 환경 기록 |
+| XAI | 288차원 관측을 49개 그룹으로 묶은 Permutation SHAP, Summary·Force Plot. 입력이 비트 단위로 같은 결정에만 설명 연결 |
+| API | FastAPI `/health`, `/backtest`, `/explain`, 설명 그림 조회. 모델을 직접 로드하지 않고 계산된 결과만 제공 |
 
-기존 미국 ETF 10개 연구안은 팀 최종 자산 구성의 확정본이 아니다.
-혼합 시장 사용 시 자산·기준통화·환율·달력·벤치마크/RF를 먼저 합의한다.
+```mermaid
+flowchart LR
+    DP[Data Pipeline<br/>피처·로그수익률] --> E
+    RL[RL Engine<br/>PPO 모델 60개·환경] --> E
+    AR[Agentic Research<br/>리스크 태그] -.-> P
+    E[Evaluation & XAI<br/>재실행·통계·SHAP] -->|evaluation.json| API[Evaluation API]
+    API --> P[Platform Gateway·Streamlit]
+```
 
-## 바로 실행
+## 현재 결과 요약
+
+2022~2025년 4개 테스트 구간(Walk-Forward), 48개월 월수익률 기준입니다.
+2026-11-23 Mac(arm64) 실행 결과이며, 상세 조건은 [실행 기록](docs/rl_comparison_20261115.md)과 [리뷰 기록](docs/review_20261115.md)에 있습니다.
+
+| 검증 | 결과 | 해석 |
+| --- | --- | --- |
+| 1. 보상 함수 3종 (One-way ANOVA) | F=0.197, p=0.822 | 보상 함수에 따른 차이 근거 없음 |
+| 2. PPO vs MVO vs 동일가중 (One-way) | F=0.545, p=0.581 | 전략 간 차이 근거 없음 |
+| 3. 전략 × 시장 국면 (Two-way) | 국면 p=0.0028 (Holm 0.0139), 전략 p=0.437, 상호작용 p=0.904 | 국면 효과만 유의. Tukey 36쌍 중 유의 0 |
+| 블록 부트스트랩 (3개월 블록) | PPO−동일가중 −0.36%p [−0.54, −0.16], PPO−MVO +0.62%p [−0.15, +1.37] | PPO가 동일가중보다 월평균 낮을 가능성 |
+| 원본 CSV 대조 | 64개 중 63개 엄격 허용오차 통과 (PPO 59/60, 일간 동일가중 4/4) | 1개(`w3/simple/s44`)는 float32 수준 차이로 추정, 원인 미확정 |
+| SHAP | 연도별 대표 결정 4건, 검증 후 결과 묶음에 연결 | 기여도는 모델의 반응이지 인과관계가 아님 |
+
+같은 달이 반복되고 시계열 의존성이 있어 ANOVA 결과는 **탐색적**입니다. 비유의 결과도 그대로 보고합니다.
+PPO 재실행은 어느 플랫폼에서도 팀 CSV와 비트 단위로 같지 않으며(목표 비중 차이 약 1e-7), 허용오차 통과 여부가 실행 환경에 따라 달라집니다.
+허용오차는 바꾸지 않고 불일치로 표시합니다.
+
+## 빠른 시작 (합성 데이터 데모)
 
 ```bash
-python3.13 -m venv .venv
-source .venv/bin/activate
+python3.13 -m venv .venv && source .venv/bin/activate
 python -m pip install -r requirements.txt
 python -m pip install -e . --no-deps
 python -m pytest -q
 python -m evaluation_xai demo --output artifacts/demo --with-shap
-python -m uvicorn evaluation_xai.api:app --host 127.0.0.1 --port 8000
+EVALUATION_ARTIFACT_DIR=artifacts/demo python -m uvicorn evaluation_xai.api:app --port 8000
 ```
 
-Swagger: http://127.0.0.1:8000/docs
+Swagger: <http://127.0.0.1:8000/docs>. 데모는 가상 가격과 예시 정책(`toy_policy`, PPO 아님)을 사용하며 투자 성과가 아닙니다.
+Matplotlib 캐시 경고가 나면 `MPLCONFIGDIR=/tmp/evaluation-mpl`을 지정합니다.
 
-재실행 시 새로운 빈 `--output` 폴더를 지정한다. 기존 결과는 덮어쓰지 않는다.
-다른 폴더를 API에서 읽으려면 `EVALUATION_ARTIFACT_DIR` 환경변수를 지정한다.
-Matplotlib 캐시 권한 경고가 있으면 `MPLCONFIGDIR=/tmp/evaluation-mpl`을 지정한다.
+## 실제 데이터로 실행
 
-## 구현 범위
-
-| 기능 | 현재 상태 |
-| --- | --- |
-| 팀 자료 입력 | `import-rl`로 일별 CSV·메타데이터 검사, `check-data`로 processed 파일 검사 |
-| 12개 성과지표 | 원장 검사 후 계산. 계산 불가 값은 0 대신 null과 사유 반환 |
-| 동일가중·MVO | 가격/수익률 경로, 월간·252개 관측·목표 상한 40%. 실제 RL 커널에서 보유일 비용 0 확인 |
-| 참조 백테스터 | 비용·다음 종가 체결·MDD 보호·종료까지 현금 기록 |
-| Walk-Forward | 4년 학습/1년 테스트 일정, 구간마다 새 학습 함수 호출 |
-| 통계 | `compare-rl`에서 실제 월별 표본과 사전 국면 생성, 3종 ANOVA·조건부 Tukey·Holm 계산 |
-| SHAP | `explain-ppo`로 실제 환경 재사용. 4개 구간 대표 모델 재실행과 설명 4건 검증 |
-| 평가 API | /health, /backtest, /explain 및 PNG/HTML 조회. 합성 설명은 명시적 opt-in 필요 |
-| 팀 전달 규격 | 가격·계좌 원장·모델·risk tag, 데이터 파이프라인 연동 주의점 |
-
-아직 미완료: 원본 CSV 비트 단위 재현(원 실행 환경 미상), 사용자 Mac에서 60개 재실행·SHAP 연결 확인, 원본 가격/FX/RF 대조, 모든 결정 SHAP,
-신규 의사결정 5초 이내 설명, 전체 대시보드, 20페이지 보고서, 보너스 통합.
-`toy_policy`는 PPO가 아니며 MVO 성과의 설명으로 연결하지 않는다.
-
-## 실제 월간 비교 실행
+PPO 재실행에는 `requirements-rl.txt`(Stable-Baselines3·PyTorch·gymnasium)와 팀 저장소가 필요합니다.
+아래 경로는 `evaluation-xai` 옆에 `models/`, `data/processed/`, `rl-engine/`이 있는 구성을 가정합니다.
 
 ```bash
-PYTHONPATH=src MPLCONFIGDIR=/tmp/codyssey-mpl OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 \
-.venv/bin/python -m evaluation_xai compare-rl \
-  --models-dir ../models --processed-dir ../data/processed \
-  --rl-source-dir ../rl-engine/src --output artifacts/my-new-comparison
-# 60개 전체: --all-variants, 중단 후: 같은 명령 + --resume
-# 기존 SHAP 연결(관측값이 비트 단위로 같을 때만): --link-explanation artifacts/real-20261112-w1
+python -m pip install -r requirements-rl.txt
+
+# 1) 입력 검사 (가격 파일 없이 피처·수익률만 검사)
+python -m evaluation_xai check-data --processed-dir ../data/processed --window 1 --replay-only
+
+# 2) PPO 60개 + 월간 MVO·동일가중 재실행, 통계, 기존 SHAP 연결
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m evaluation_xai compare-rl \
+  --models-dir ../models --processed-dir ../data/processed --rl-source-dir ../rl-engine/src \
+  --all-variants \
+  --link-explanation artifacts/real-20261112-w1 --link-explanation artifacts/real-20261112-w2 \
+  --link-explanation artifacts/real-20261112-w3 --link-explanation artifacts/real-20261112-w4 \
+  --output artifacts/<새-폴더>
+# 중간에 실패·중단되면 같은 명령에 --resume
+
+# 3) 결정 1건의 SHAP 설명 (팀 CSV와 대조 후 게시)
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 python -m evaluation_xai explain-ppo \
+  --model ../models/ppo_test_w1_mdd_l1.0_s42.zip \
+  --processed-dir ../data/processed --rl-source-dir ../rl-engine/src \
+  --target-asset SPY --decision-date 2022-06-15 \
+  --reference-daily ../models/eval_test_daily.csv --output artifacts/<새-폴더>
 ```
 
-선택적 의존성은 `requirements-rl.txt`를 사용한다. 기존 출력은 덮어쓰지 않는다.
-통계는 전부 로컬 재실행 수익률로 만들며, 일간 EW 대조군과 월간 EW를 섞지 않는다.
-전략 비교 p=0.580897, 전략×국면 p=0.904003으로 비유의다. 국면 효과만 Holm p=0.013860이다.
-등분산·시계열 의존성의 한계가 있는 탐색적 결과이며, 자세한 조건과 산출물은 [실행 기록](docs/rl_comparison_20261115.md)을 참조한다.
+| 명령 | 용도 |
+| --- | --- |
+| `demo` | 합성 데이터 데모 (지표·통계·SHAP 예시) |
+| `check-data` | Data Pipeline 산출물 형식·해시·정규화 일치 검사 |
+| `import-rl` | RL 팀 공개 CSV를 재실행 없이 분석 (잠정) |
+| `compare-rl` | PPO·비교 전략 재실행, ANOVA 3종·부트스트랩, SHAP 연결. `--all-variants`, `--resume`, `--link-explanation` |
+| `explain-ppo` | 실제 PPO 결정 1건 SHAP. `--reference-daily` 지정 시 대조 불일치면 중단 |
+| `anova` | 월별 표본 파일로 ANOVA 3종만 실행 |
 
-## 생성 결과
+**실행 원칙**
+
+- 출력 폴더는 항상 새로 만듭니다. 기존 결과를 덮어쓰지 않습니다.
+- `--resume`은 입력·코드·실행 환경이 하나라도 다르면 거부합니다. 완료된 실행은 파일 해시를 확인한 뒤 재사용합니다.
+- ANOVA 대표 집합(`simple`, `sharpe`, `mdd_l1.0`)은 결과를 보기 전에 정했습니다. λ=0.5·5.0은 보조 표본으로만 저장합니다.
+- 미래 정보 차단: MVO는 결정일까지의 252개 관측, 시장 국면은 해당 월 시작 전 60개 관측만 사용합니다.
+
+## 산출물
 
 ```text
-artifacts/demo/
-├── evaluation.json       # 합성 여부·지표·통계·설명·미완료 상태
-├── equal_weight_WF2022/  # WF2023~2025도 동일
-│   ├── ledger.parquet
-│   ├── weights.parquet
-│   └── decisions.json
-├── mvo_WF2022/
-└── plots/
-    ├── shap_summary.png
-    └── shap_force.html
+artifacts/<compare-rl 출력>/
+├── evaluation.json                # 실행별 지표·대조 결과·통계·SHAP·한계·실행 환경
+├── mission-anova.json             # ANOVA 3종 (검정별 상태, F·p·η², Tukey, Holm)
+├── stat_samples.parquet           # 월별 표본 (run_id, 첫·마지막 decision_id 포함)
+├── supplementary_samples.parquet  # λ=0.5·5.0 보조 표본 (ANOVA 제외)
+├── regimes.csv                    # 월별 사전 국면과 계산 근거
+├── run_manifest.json              # 입력·코드·환경 지문, 시도 기록
+├── explanations/                  # 연결된 SHAP 그림
+└── <run_id>/                      # 예: ppo_test_w1_mdd_l1p0_s42, MVO_monthly_w1
+    ├── ledger.parquet  daily.parquet  weights.parquet
+    ├── target_weights.parquet  held_weights.parquet
+    └── decisions.json  optimization.json  run.json
 ```
 
-## 연결 구조
+실패하면 `failure.json`이 남고 `evaluation.json`은 만들어지지 않습니다. 생성 결과·모델·데이터는 Git에 올리지 않습니다.
 
-```text
-Data Pipeline → 가격·벤치마크·RF·통화/시간 메타데이터
-RL Engine     → 모델·전처리·행동 변환·결정/계좌 기록
-Agentic RAG   → 가용시각·출처가 있는 risk tag와 규칙 변경 로그
-                           ↓
-Evaluation & XAI → 성과·통계·정책 SHAP·보호규칙 변경 설명
-                           ↓
-FastAPI 결과 조회 → Streamlit (HTTP만 사용)
+## API
+
+```bash
+EVALUATION_ARTIFACT_DIR=artifacts/<결과-폴더> python -m uvicorn evaluation_xai.api:app --port 8000
 ```
 
-API는 모델을 직접 로드하지 않아 `real_model_loaded=false`이다.
-알려진 결정의 설명이 없으면 `/explain`은 409, 모르는 결정은 404,
-결과 파일이 없으면 503. 가짜 설명으로 빈 결과를 채우지 않는다.
-`/optimize`, `/research`는 전체 서비스의 다른 담당 영역이다.
+| 엔드포인트 | 내용 |
+| --- | --- |
+| `GET /health` | 상태, 결과 파일 존재 여부 |
+| `GET /backtest` (`?run_id=`) | 전체 결과 또는 실행 1개의 지표 |
+| `POST /explain` | `{"run_id", "decision_id", "target_asset"}` → 기준 비중·그룹별 기여도·예측 비중 |
+| `GET /explanations/{run_id}/{decision_id}/{asset}/plots/{summary\|force}` | Summary PNG, Force HTML |
+
+응답 코드: 설명이 없는 결정은 `409`, 없는 ID는 `404`, 결과 파일이 없으면 `503`. 합성 데모 설명은 `allow_synthetic=true`일 때만 반환합니다.
+예: `{"run_id":"ppo_test_w1_mdd_l1p0_s42","decision_id":"d20220615","target_asset":"SPY"}`
+
+**플랫폼 연동**: 생성 결과는 Git 대신 압축본(`evaluation-xai-rl-comparison-20261123-mac-all60.tar.gz`, SHAP 원본 `evaluation-xai-shap-real-20261112.tar.gz`)과 SHA-256으로 전달합니다.
+`mission_anova` 형식은 `import-rl`과 `compare-rl`이 같고, 실행 폴더마다 게이트웨이 시계열용 `weights.parquet`가 있습니다.
 
 ## 개발·검증
 
@@ -115,36 +149,32 @@ python -m flake8 src tests
 python -m pytest --cov=evaluation_xai
 ```
 
-테스트: 수익률/자산가치 일치, 거래비용, 미래 데이터 접근 방지, MDD 종료 후 손실 기록,
-누락 seed/기준전략 복제 차단, SHAP 가산성, 날짜/비중/API 입력 검사.
-GitHub Actions에는 Python 3.12/3.13 테스트를 설정했다.
-`requirements.txt`는 검증 환경의 고정 버전, `pyproject.toml`은 호환 범위이다.
-실제 PPO 설명용 의존성은 `requirements-rl.txt`로 별도 설치한다.
-PPO 재실행은 어느 플랫폼에서도 팀 CSV와 비트 단위로 같지 않다(목표비중 오차 약 1e-7). 엄격 허용오차 통과 실행은
-플랫폼마다 다르다(Mac 35/36, 리뷰 Linux 33/36·λ 보조 24/24). 불일치 실행은 `provisional_reference_mismatch`로 남기고
-결과 묶음에 런타임을 기록한다. 같은 로컬 실행의 통계 계산과 원본 재현·최종 프로토콜 판정은 별개다.
-`.env`, 모델, 원본 데이터, 생성 결과, 가상환경은 Git에서 제외한다.
+- pytest 160개. 실제 rl-engine 환경 테스트 3개는 팀 저장소와 gymnasium이 있을 때만 실행되고 CI에서는 skip됩니다.
+  경로는 `CODYSSEY_RL_SOURCE`, `CODYSSEY_PROCESSED`, `CODYSSEY_MODELS`로 바꿀 수 있습니다.
+- 주요 테스트: 수익률·자산가치 일치, 거래비용, 미래 데이터 차단, 보유일 비용 0, seed·비교 전략 집계, 대조 불일치 표시,
+  중단 후 재개·파일 변조 감지, SHAP 가산성과 연결 검증, API 응답 코드.
+- GitHub Actions: Python 3.12/3.13에서 Black·flake8·pytest·데모 실행.
+- `requirements.txt`는 검증 환경의 고정 버전, `pyproject.toml`은 호환 범위입니다.
+- Docker(평가 API만): `docker compose build && docker compose up`. 전체 서비스 Compose는 `robo-advisor-platform`에 있습니다.
 
-## Docker — 평가 API만
+## 한계와 남은 일
 
-```bash
-docker compose build
-docker compose run --rm evaluation-api python -m evaluation_xai demo --output artifacts/docker-demo --with-shap
-docker compose up
-```
+- 환율·RF·원본 가격 미확정: 한·미 자산 혼합이라 공통 통화 평가가 검증되지 않았고, Sharpe·Sortino·Alpha·Beta는 `null`입니다.
+- 원본 CSV를 비트 단위로 재현하지 못했습니다(원 실행 환경 미상). 불일치 1개의 원인은 가설 단계입니다.
+- 비교 조건 차이: PPO는 매일, MVO·동일가중은 월 1회 리밸런싱합니다. MVO 보유 비중은 상한(40%)을 넘어 드리프트할 수 있습니다(최대 약 42%).
+- SHAP은 대표 결정 4건만 있고, 비교 기준 데이터·seed에 따른 설명 안정성은 아직 검증하지 않았습니다. 신규 결정 5초 이내 설명도 미측정입니다.
+- 남은 과제: 성능 목표 최종 판정, 설명 범위 확대와 안정성 검사, 리스크 태그 Safe-Guard 효과 검증, 20페이지 보고서.
 
-이 구성은 평가 서비스만 실행한다. 전체 API+Streamlit Compose는 팀 통합 시 합친다.
-Docker 검증 여부는 PR 검증 기록을 확인한다.
+## 문서
 
-## 읽을 문서
+| 문서 | 내용 |
+| --- | --- |
+| [평가 기준 요약](docs/evaluation_criteria.md) | 과제 필수조건(E01~E12), 기본값, 성능 목표 판정 방법 |
+| [상세 기준서](docs/evaluation_specification.md) | 12개 지표 계산식, Walk-Forward, 거래·통계·SHAP 기준 |
+| [구현 상태와 차이](docs/implementation_status.md) | 기준서 대비 구현·미구현 |
+| [리뷰 기록 (2026-11-15)](docs/review_20261115.md) | 독립 리뷰 발견 사항, 불일치 조사(사실/가설), 재개·SHAP 연결, 플랫폼 형식 |
+| [월간 비교·ANOVA 실행 기록 (2026-11-15)](docs/rl_comparison_20261115.md) | `compare-rl` 실행 조건과 결과 |
+| [실제 PPO·SHAP 결과 (2026-11-12)](docs/real_replay_20261112.md) | 대표 4건 재현, SHAP 읽는 방법 |
+| [팀 전달 자료](docs/team_handoff.md) · [로드맵](docs/roadmap.md) · [전체 문서 안내](docs/README.md) | 연동 계약, 남은 순서, 변경 기록 |
 
-- [평가 문서 안내](docs/README.md)
-- [평가 기준 요약](docs/evaluation_criteria.md)
-- [상세 기준서](docs/evaluation_specification.md)
-- [현재 구현 상태와 차이](docs/implementation_status.md)
-- [팀원에게 받을 자료와 연동 주의점](docs/team_handoff.md)
-- [남은 개발 순서](docs/roadmap.md)
-
-참고: [과제](https://nimble-ceder-40b.notion.site/38_-RAG-1bd17efd202c831fb96381f11fb17539),
-[SHAP](https://shap.readthedocs.io/), [statsmodels](https://www.statsmodels.org/),
-[Stable-Baselines3](https://stable-baselines3.readthedocs.io/).
+참고: [SHAP](https://shap.readthedocs.io/) · [statsmodels](https://www.statsmodels.org/) · [Stable-Baselines3](https://stable-baselines3.readthedocs.io/)
